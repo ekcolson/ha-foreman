@@ -1,0 +1,12 @@
+{
+  "domain": "foreman",
+  "name": "Foreman",
+  "codeowners": ["@ekcolson"],
+  "config_flow": true,
+  "documentation": "https://github.com/ekcolson/ha-foreman",
+  "integration_type": "device",
+  "iot_class": "local_polling",
+  "issue_tracker": "https://github.com/ekcolson/ha-foreman/issues",
+  "requirements": ["asyncssh>=2.20"],
+  "version": "0.1.0"
+}

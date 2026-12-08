@@ -1,0 +1,29 @@
+#!/bin/sh
+# foreman-docker: SSH forced command for herdr running inside Docker containers.
+#
+# Install on the Docker host, owned by root and not writable by others, e.g.
+#   /usr/local/bin/foreman-docker
+# and give Home Assistant's key this authorized_keys line (one line):
+#   restrict,from="<HA IP>",command="/usr/local/bin/foreman-docker" ssh-ed25519 AAAA... foreman
+#
+# In each Home Assistant target, set the command to the container's name.
+# This script ignores everything else: it runs `herdr agent list` as RUN_AS
+# inside the named container only if the name is exactly one of ALLOW.
+#
+# The user this runs as needs Docker access, which is root-equivalent on the
+# host. The forced command and the allowlist are what limit Home Assistant's
+# key to reading agent status.
+
+ALLOW="container-a container-b"
+RUN_AS=agent
+
+name=${SSH_ORIGINAL_COMMAND-}
+
+for allowed in $ALLOW; do
+    if [ "$name" = "$allowed" ]; then
+        exec docker exec -u "$RUN_AS" "$allowed" herdr agent list
+    fi
+done
+
+echo '{"error":{"code":"not_allowed","message":"container not allowed"}}'
+exit 2

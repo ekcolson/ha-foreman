@@ -1,0 +1,9 @@
+.venv/
+__pycache__/
+*.pyc
+.DS_Store
+.env
+docs/superpowers/
+.superpowers/
+.pytest_cache/
+.ruff_cache/

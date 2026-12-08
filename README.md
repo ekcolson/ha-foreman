@@ -1,0 +1,128 @@
+# Foreman
+
+See what your AI coding agents are doing — working, waiting on you, idle or
+done — as Home Assistant sensors.
+
+Foreman is a custom integration that connects over SSH to the machines where
+your agents run, asks them for agent status, and turns the answer into
+counts. It works with [herdr](https://herdr.dev) out of the box (it runs
+`herdr agent list`), and with anything else that prints a small JSON format
+(see [The generic format](#the-generic-format)). It is **read-only**: it
+never starts, stops, prompts or focuses an agent.
+
+Not affiliated with herdr or any agent vendor.
+
+## What it stores (and what it doesn't)
+
+Each agent is reduced to two things the moment its output arrives: its tool
+(`claude`, `codex`, ...) and its state. Working directories, session and pane
+IDs, terminal titles, agent names, prompts and terminal output are dropped
+in memory and never stored, logged, put in attributes or included in
+diagnostics.
+
+## Entities
+
+Each target (one herdr instance, or one command on one machine) is one
+device with:
+
+| Entity | Meaning |
+|---|---|
+| `sensor.<target>_agents` | Total agents. Attribute `by_tool`, e.g. `{"claude": 2, "codex": 1}` |
+| `sensor.<target>_working` | Agents working |
+| `sensor.<target>_waiting` | Agents waiting on you (herdr's "blocked") |
+| `sensor.<target>_idle` | Agents idle |
+| `sensor.<target>_done` | Agents done |
+| `binary_sensor.<target>_needs_attention` | On while any agent is waiting |
+| `binary_sensor.<target>_reachable` | Off when the last poll failed (diagnostic) |
+
+When a target can't be read, the counts go **unavailable** rather than 0, so
+"nobody is working" and "can't see" look different.
+
+## Install
+
+**HACS:** add this repository as a custom repository (category
+Integration), install **Foreman**, restart Home Assistant.
+
+**Manually:** copy `custom_components/foreman` into your Home Assistant
+`config/custom_components/` folder and restart.
+
+Requires Home Assistant 2026.10 or newer.
+
+## Set up a target
+
+1. **Make a dedicated key** (on any machine; keep the private half for step 3):
+
+   ```sh
+   ssh-keygen -t ed25519 -N "" -C foreman -f foreman
+   ```
+
+2. **Lock it down on the target.** Add one line to the `authorized_keys` of
+   the user that runs herdr:
+
+   ```
+   restrict,from="<HA IP>",command="herdr agent list" ssh-ed25519 AAAA... foreman
+   ```
+
+   `restrict` turns off shells, terminals and forwarding. The forced command
+   means the key can only print agent status, whatever Home Assistant sends.
+   `from=` limits it to Home Assistant's address. Use the full path to herdr
+   in `command=` if it isn't on the default `PATH`.
+
+3. **Add the integration** (Settings → Devices & services → Add integration
+   → Foreman). Give the target a generic name, enter host, port and username,
+   and paste the private key from `foreman`. Passphrase-protected keys
+   aren't supported.
+
+4. **Confirm the host key.** Home Assistant shows the target's SSH host key
+   fingerprint (Ed25519 if the target has one) and names the key file to
+   check. Compare it with `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`
+   (or the file shown) on the target before submitting. The key is then pinned: if it ever
+   changes, the target stops and a repair issue explains why.
+
+The poll interval (default 30 s, 10–300 s) is under the target's
+**Configure** button.
+
+## The generic format
+
+The command doesn't have to be herdr. Any command that prints this JSON
+works, so you can feed in agents from tmux, screen, containers or anything
+else with a small script:
+
+```json
+{"format": "foreman/1", "agents": [{"tool": "claude", "state": "waiting"}]}
+```
+
+- `state` is one of `working`, `waiting`, `idle`, `done`; anything else
+  counts as `unknown`.
+- `tool` is any string; missing means `unknown`.
+- Extra fields are ignored. Text before the JSON (a login banner) is skipped.
+
+`foreman/1` is a stable contract: changes will come as a new format version.
+
+## herdr inside Docker containers
+
+If herdr runs in containers on one Docker host, you can use one key on the
+host instead of one per container. `examples/foreman-docker` is a forced
+command that reads the container name from the target's **Command** field,
+checks it against an allowlist, and runs `herdr agent list` inside that
+container:
+
+```
+restrict,from="<HA IP>",command="/usr/local/bin/foreman-docker" ssh-ed25519 AAAA... foreman
+```
+
+Then add one target per container, all with the host's address, each with
+its container name as the command.
+
+**Trade-off:** the wrapper's user needs Docker access, which is
+root-equivalent on that host. The forced command and the allowlist are what
+keep Home Assistant's key to reading agent status. Run it as a dedicated
+user with no login shell, and keep the script root-owned.
+
+## Security
+
+See [docs/threat-model.md](docs/threat-model.md).
+
+## Licence
+
+Apache-2.0. See [LICENSE](LICENSE).
