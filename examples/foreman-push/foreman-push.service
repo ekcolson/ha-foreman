@@ -1,0 +1,6 @@
+[Unit]
+Description=Send herdr agent status to a Foreman push target
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/foreman-push

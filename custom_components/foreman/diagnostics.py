@@ -8,10 +8,17 @@ from homeassistant.components.diagnostics import async_redact_data
 from homeassistant.const import CONF_HOST, CONF_NAME, CONF_USERNAME
 from homeassistant.core import HomeAssistant
 
-from .const import CONF_COMMAND, CONF_HOST_KEY, CONF_PRIVATE_KEY, CONF_PRIVATE_KEY_FILE
+from .const import (
+    CONF_COMMAND,
+    CONF_HOST_KEY,
+    CONF_PRIVATE_KEY,
+    CONF_PRIVATE_KEY_FILE,
+    CONF_WEBHOOK_ID,
+)
 from .coordinator import ForemanConfigEntry
 
 TO_REDACT = {
+    CONF_WEBHOOK_ID,
     CONF_PRIVATE_KEY,
     CONF_PRIVATE_KEY_FILE,
     CONF_HOST_KEY,

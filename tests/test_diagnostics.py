@@ -39,3 +39,24 @@ async def test_diagnostics_redacted(hass, entry, mock_run):
     assert diag["last_update_success"] is True
     assert diag["summary"]["counts"]["working"] == 1
     assert diag["summary"]["by_tool"] == {"claude": 2, "codex": 1}
+
+
+async def test_diagnostics_redact_webhook_id(hass):
+    from homeassistant.const import CONF_NAME
+    from pytest_homeassistant_custom_component.common import MockConfigEntry
+
+    from custom_components.foreman.const import CONF_TYPE, CONF_WEBHOOK_ID, TYPE_PUSH
+
+    hook = "secret-webhook-id-0123456789abcdef"
+    entry = MockConfigEntry(
+        domain="foreman",
+        title="Laptop",
+        unique_id=hook,
+        data={CONF_NAME: "Laptop", CONF_TYPE: TYPE_PUSH, CONF_WEBHOOK_ID: hook},
+    )
+    entry.add_to_hass(hass)
+    await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    text = json.dumps(await async_get_config_entry_diagnostics(hass, entry))
+    assert hook not in text
