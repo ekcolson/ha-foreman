@@ -11,8 +11,10 @@ from custom_components.foreman.ssh import (
     ConnectFailed,
     HostKeyMismatch,
     InvalidKey,
+    KeyFileUnreadable,
     fetch_host_key,
     load_private_key,
+    read_key_file,
     run_command,
 )
 
@@ -141,3 +143,21 @@ def test_load_private_key_rejects_passphrase():
     text = key.export_private_key(passphrase="hunter2").decode()
     with pytest.raises(InvalidKey):
         load_private_key(text)
+
+
+def test_read_key_file_returns_text(tmp_path):
+    path = tmp_path / "k"
+    path.write_text("abc")
+    assert read_key_file(str(path)) == "abc"
+
+
+def test_read_key_file_rejects_oversized(tmp_path):
+    path = tmp_path / "k"
+    path.write_text("x" * (64 * 1024 + 1))
+    with pytest.raises(KeyFileUnreadable):
+        read_key_file(str(path))
+
+
+def test_read_key_file_rejects_directory(tmp_path):
+    with pytest.raises(KeyFileUnreadable):
+        read_key_file(str(tmp_path))

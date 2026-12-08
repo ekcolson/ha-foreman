@@ -7,6 +7,7 @@ working directories and other identifying text.
 from __future__ import annotations
 
 import asyncio
+import os
 
 import asyncssh
 
@@ -56,6 +57,27 @@ class CommandFailed(Exception):
     def __init__(self, exit_status: int | None, message: str | None = None) -> None:
         super().__init__(message or f"command exited with status {exit_status}")
         self.exit_status = exit_status
+
+
+class KeyFileUnreadable(Exception):
+    """The private key file path is not absolute, missing or unreadable."""
+
+
+MAX_KEY_FILE = 64 * 1024
+
+
+def read_key_file(path: str) -> str:
+    """Read a private key file. Blocking: run it in an executor."""
+    if not os.path.isabs(path):
+        raise KeyFileUnreadable("key file path must be absolute")
+    try:
+        with open(path, encoding="utf-8") as handle:
+            text = handle.read(MAX_KEY_FILE + 1)
+    except (OSError, UnicodeDecodeError) as err:
+        raise KeyFileUnreadable(f"cannot read key file: {type(err).__name__}") from None
+    if len(text) > MAX_KEY_FILE:
+        raise KeyFileUnreadable("key file is too large")
+    return text
 
 
 def load_private_key(text: str) -> asyncssh.SSHKey:

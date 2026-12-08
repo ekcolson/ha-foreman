@@ -70,8 +70,11 @@ Requires Home Assistant 2026.10 or newer.
 
 3. **Add the integration** (Settings → Devices & services → Add integration
    → Foreman). Give the target a generic name, enter host, port and username,
-   and paste the private key from `foreman`. Passphrase-protected keys
-   aren't supported.
+   then either paste the private key from `foreman`, or put the key file
+   where Home Assistant can read it (e.g. `/config/.ssh/foreman`, mode 600)
+   and enter that path instead. A key file never has to be copied around,
+   can be shared by several targets, and is re-read on every poll, so
+   replacing it rotates the key. Passphrase-protected keys aren't supported.
 
 4. **Confirm the host key.** Home Assistant shows the target's SSH host key
    fingerprint (Ed25519 if the target has one) and names the key file to

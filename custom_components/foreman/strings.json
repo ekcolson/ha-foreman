@@ -9,11 +9,13 @@
           "host": "Host",
           "port": "Port",
           "username": "Username",
-          "private_key": "Private key"
+          "private_key": "Private key",
+          "private_key_file": "Private key file"
         },
         "data_description": {
           "name": "Shown in Home Assistant. Use a generic name; it is not sent anywhere.",
-          "private_key": "An unencrypted OpenSSH private key, e.g. from ssh-keygen -t ed25519 -N \"\" -C foreman."
+          "private_key": "Paste an unencrypted OpenSSH private key, e.g. from ssh-keygen -t ed25519 -N \"\" -C foreman. Leave empty if you use a key file.",
+          "private_key_file": "Or the absolute path to a key file Home Assistant can read, e.g. /config/.ssh/foreman. It is read on every poll, so replacing the file rotates the key. Use this or a pasted key, not both."
         },
         "sections": {
           "advanced": {
@@ -33,7 +35,10 @@
       }
     },
     "error": {
-      "invalid_key": "The private key could not be read. Paste an unencrypted OpenSSH private key.",
+      "invalid_key": "The private key could not be read. Use an unencrypted OpenSSH private key.",
+      "key_required": "Paste a private key or give the path to a key file.",
+      "key_conflict": "Use either a pasted key or a key file, not both.",
+      "key_file_unreadable": "The key file could not be read. Give an absolute path to a file Home Assistant can read.",
       "cannot_connect": "Could not connect to the target or log in.",
       "command_failed": "The command ran but exited with an error. Check that herdr is installed and the key's forced command is right.",
       "bad_output": "The command's output was not a herdr agent list or the foreman/1 format."
