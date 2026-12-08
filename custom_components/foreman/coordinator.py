@@ -7,7 +7,7 @@ from datetime import datetime, timedelta
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_HOST, CONF_PORT, CONF_USERNAME
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
@@ -63,11 +63,13 @@ class ForemanPushCoordinator(DataUpdateCoordinator[AgentSummary]):
         """Seconds without a push before the target counts as unreachable."""
         return int(self.config_entry.options.get(CONF_STALE_AFTER, DEFAULT_STALE_AFTER))
 
+    @callback
     def push(self, summary: AgentSummary) -> None:
         """Take a freshly pushed summary."""
         self.last_push = dt_util.utcnow()
         self.async_set_updated_data(summary)
 
+    @callback
     def check_stale(self, now: datetime) -> None:
         """Mark the target unreachable once pushes have stopped for stale_after seconds."""
         if not self.last_update_success:
