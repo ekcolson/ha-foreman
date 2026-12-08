@@ -75,7 +75,12 @@ class ForemanPushCoordinator(DataUpdateCoordinator[AgentSummary]):
         if not self.last_update_success:
             return
         if self.last_push is None or now - self.last_push > timedelta(seconds=self.stale_after):
-            self.async_set_update_error(UpdateFailed(f"no push for {self.stale_after} s"))
+            # Same effect as async_set_update_error, without its ERROR log line: a push
+            # target going quiet (a laptop asleep or away) is normal, not a fault.
+            self.last_exception = UpdateFailed(f"no push for {self.stale_after} s")
+            self.last_update_success = False
+            _LOGGER.info("%s went quiet: no push for %s s", self.name, self.stale_after)
+            self.async_update_listeners()
 
     async def _async_update_data(self) -> AgentSummary:
         # Never polled: data only changes when the target pushes.

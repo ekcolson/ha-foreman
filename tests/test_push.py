@@ -184,3 +184,49 @@ async def test_two_push_targets_independent(hass, hass_client_no_auth):
     await hass.async_block_till_done()
     assert _state(hass, "sensor.laptop_working") == "1"
     assert _state(hass, "sensor.spare_working") == STATE_UNAVAILABLE
+
+
+async def test_body_split_across_writes_accepted(hass, push, hass_client_no_auth):
+    """A body that arrives in several pieces is read whole, not cut at the first chunk."""
+    import asyncio
+    import json
+
+    agents = [{"pane_id": f"p{i}", "agent": "claude", "agent_status": "working"} for i in range(60)]
+    body = json.dumps({"id": 1, "result": {"type": "agent_list", "agents": agents}}).encode()
+    assert len(body) > 3000
+
+    async def chunks():
+        yield body[:1000]
+        await asyncio.sleep(0.05)
+        yield body[1000:]
+
+    await _setup(hass, push)
+    client = await hass_client_no_auth()
+    resp = await client.post("/api/webhook/test-hook", data=chunks())
+    assert resp.status == 200
+    await hass.async_block_till_done()
+    assert _state(hass, "binary_sensor.laptop_reachable") == STATE_ON
+    assert _state(hass, "sensor.laptop_working") == "60"
+
+
+async def test_oversize_chunked_body_rejected(hass, push, hass_client_no_auth):
+    """Without a Content-Length, a body past MAX_OUTPUT is still refused."""
+
+    async def chunks():
+        for _ in range(3):
+            yield b"x" * (MAX_OUTPUT // 2 + 1)
+
+    await _setup(hass, push)
+    client = await hass_client_no_auth()
+    resp = await client.post("/api/webhook/test-hook", data=chunks())
+    assert resp.status == 400
+
+
+async def test_going_stale_is_not_logged_as_error(hass, push, caplog):
+    """A laptop going to sleep is normal: no ERROR line in HA's log."""
+    coordinator = ForemanPushCoordinator(hass, push)
+    coordinator.push(parse_output(FIXTURE_TEXT))
+    caplog.clear()
+    coordinator.check_stale(coordinator.last_push + timedelta(seconds=181))
+    assert coordinator.last_update_success is False
+    assert not [r for r in caplog.records if r.levelname in ("ERROR", "WARNING")]

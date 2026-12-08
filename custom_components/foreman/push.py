@@ -29,9 +29,13 @@ async def async_setup_push(
         # The body may name the user's projects: it is parsed, never logged.
         if request.content_length is not None and request.content_length > MAX_OUTPUT:
             return web.Response(status=400)
-        raw = await request.content.read(MAX_OUTPUT + 1)
-        if len(raw) > MAX_OUTPUT:
-            return web.Response(status=400)
+        # content.read(n) returns only what has arrived so far, so read until the end
+        # of the body, refusing it as soon as it passes MAX_OUTPUT.
+        raw = bytearray()
+        while chunk := await request.content.read(MAX_OUTPUT + 1 - len(raw)):
+            raw += chunk
+            if len(raw) > MAX_OUTPUT:
+                return web.Response(status=400)
         try:
             summary = parse_output(raw.decode("utf-8"))
         except UnicodeDecodeError, ParseError:
