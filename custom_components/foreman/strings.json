@@ -3,6 +3,24 @@
     "step": {
       "user": {
         "title": "Add an agent target",
+        "description": "How does this target report its agents?",
+        "menu_options": {
+          "ssh": "Poll it over SSH",
+          "push": "It pushes to a webhook (laptops and machines Home Assistant can't reach)"
+        }
+      },
+      "push": {
+        "title": "Add a push target",
+        "description": "Home Assistant creates a local-only webhook for this target. After you submit, a notification shows its address; point the target's sender at it. The target counts as unreachable until its first push.",
+        "data": {
+          "name": "Name"
+        },
+        "data_description": {
+          "name": "Shown in Home Assistant. Use a generic name; it is not sent anywhere."
+        }
+      },
+      "ssh": {
+        "title": "Add an SSH target",
         "description": "Connect over SSH to a machine running herdr, or any command that prints the foreman/1 format. Use a dedicated key that can only run the agent-list command; see the README for the key line to add on the target.",
         "data": {
           "name": "Name",
@@ -53,6 +71,16 @@
         "title": "Foreman options",
         "data": {
           "scan_interval": "Poll interval"
+        }
+      },
+      "push": {
+        "title": "Push target options",
+        "description": "This target posts to {path} on your Home Assistant LAN address.",
+        "data": {
+          "stale_after": "Unreachable after"
+        },
+        "data_description": {
+          "stale_after": "Seconds without a push before the target counts as unreachable."
         }
       }
     }

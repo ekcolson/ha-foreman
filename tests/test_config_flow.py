@@ -4,9 +4,17 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 from homeassistant.config_entries import SOURCE_USER
+from homeassistant.const import CONF_NAME
 from homeassistant.data_entry_flow import FlowResultType, InvalidData
 
-from custom_components.foreman.const import CONF_SCAN_INTERVAL, DOMAIN
+from custom_components.foreman.const import (
+    CONF_SCAN_INTERVAL,
+    CONF_STALE_AFTER,
+    CONF_TYPE,
+    CONF_WEBHOOK_ID,
+    DOMAIN,
+    TYPE_PUSH,
+)
 from custom_components.foreman.model import ParseError
 from custom_components.foreman.ssh import CommandFailed, ConnectFailed
 
@@ -54,9 +62,88 @@ def flow_ssh():
 
 async def _start(hass, user_input):
     result = await hass.config_entries.flow.async_init(DOMAIN, context={"source": SOURCE_USER})
+    assert result["type"] is FlowResultType.MENU
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {"next_step_id": "ssh"}
+    )
     assert result["type"] is FlowResultType.FORM
-    assert result["step_id"] == "user"
+    assert result["step_id"] == "ssh"
     return await hass.config_entries.flow.async_configure(result["flow_id"], user_input)
+
+
+async def test_menu_offers_ssh_and_push(hass):
+    result = await hass.config_entries.flow.async_init(DOMAIN, context={"source": SOURCE_USER})
+    assert result["type"] is FlowResultType.MENU
+    assert result["menu_options"] == ["ssh", "push"]
+
+
+async def _push_flow(hass, name="Laptop"):
+    result = await hass.config_entries.flow.async_init(DOMAIN, context={"source": SOURCE_USER})
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {"next_step_id": "push"}
+    )
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "push"
+    return await hass.config_entries.flow.async_configure(result["flow_id"], {CONF_NAME: name})
+
+
+async def test_push_flow_creates_entry(hass):
+    result = await _push_flow(hass)
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert result["title"] == "Laptop"
+    data = result["data"]
+    assert data[CONF_TYPE] == TYPE_PUSH
+    hook = data[CONF_WEBHOOK_ID]
+    assert len(hook) >= 32
+    await hass.async_block_till_done()
+    notes = hass.states.async_all("persistent_notification")
+    messages = [n.attributes.get("message", "") for n in notes]
+    if not messages:  # persistent notifications live outside the state machine
+        from homeassistant.components.persistent_notification import (
+            _async_get_or_create_notifications,
+        )
+
+        messages = [n["message"] for n in _async_get_or_create_notifications(hass).values()]
+    assert any(f"/api/webhook/{hook}" in m for m in messages)
+
+
+async def test_push_options_stale_after(hass):
+    result = await _push_flow(hass)
+    entry = result["result"]
+    await hass.async_block_till_done()
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    assert result["type"] is FlowResultType.FORM
+    assert CONF_STALE_AFTER in result["data_schema"].schema
+    assert (
+        f"/api/webhook/{entry.data[CONF_WEBHOOK_ID]}" in result["description_placeholders"]["path"]
+    )
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {CONF_STALE_AFTER: 600}
+    )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert entry.options == {CONF_STALE_AFTER: 600}
+
+
+async def test_push_options_out_of_range_rejected(hass):
+    entry = (await _push_flow(hass))["result"]
+    await hass.async_block_till_done()
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    with pytest.raises(InvalidData):
+        await hass.config_entries.options.async_configure(result["flow_id"], {CONF_STALE_AFTER: 30})
+
+
+async def test_options_reload_keeps_webhook(hass, hass_client_no_auth, caplog):
+    entry = (await _push_flow(hass))["result"]
+    await hass.async_block_till_done()
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    await hass.config_entries.options.async_configure(result["flow_id"], {CONF_STALE_AFTER: 600})
+    await hass.async_block_till_done()
+    client = await hass_client_no_auth()
+    resp = await client.post(f"/api/webhook/{entry.data[CONF_WEBHOOK_ID]}", data=FIXTURE_TEXT)
+    assert resp.status == 200
+    await hass.async_block_till_done()
+    assert hass.states.get("binary_sensor.laptop_reachable").state == "on"
+    assert "already" not in caplog.text.lower()
 
 
 async def test_happy_path_creates_entry(hass, flow_ssh, mock_run):

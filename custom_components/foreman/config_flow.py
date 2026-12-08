@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 import voluptuous as vol
+from homeassistant.components import persistent_notification, webhook
 from homeassistant.config_entries import ConfigFlow, ConfigFlowResult, OptionsFlow
 from homeassistant.const import CONF_HOST, CONF_NAME, CONF_PORT, CONF_USERNAME
 from homeassistant.core import callback
@@ -23,11 +24,18 @@ from .const import (
     CONF_PRIVATE_KEY,
     CONF_PRIVATE_KEY_FILE,
     CONF_SCAN_INTERVAL,
+    CONF_STALE_AFTER,
+    CONF_TYPE,
+    CONF_WEBHOOK_ID,
     DEFAULT_COMMAND,
     DEFAULT_SCAN_INTERVAL,
+    DEFAULT_STALE_AFTER,
     DOMAIN,
     MAX_SCAN_INTERVAL,
+    MAX_STALE_AFTER,
     MIN_SCAN_INTERVAL,
+    MIN_STALE_AFTER,
+    TYPE_PUSH,
 )
 from .coordinator import ForemanConfigEntry
 from .model import ParseError, parse_output
@@ -101,6 +109,36 @@ class ForemanConfigFlow(ConfigFlow, domain=DOMAIN):
         return True
 
     async def async_step_user(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """Choose how the target reports: polled over SSH, or pushing to a webhook."""
+        return self.async_show_menu(step_id="user", menu_options=["ssh", "push"])
+
+    async def async_step_push(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """Create a push target: it gets a local-only webhook to POST its status to."""
+        if user_input is not None:
+            name = user_input[CONF_NAME].strip()
+            webhook_id = webhook.async_generate_id()
+            await self.async_set_unique_id(webhook_id)
+            path = f"/api/webhook/{webhook_id}"
+            persistent_notification.async_create(
+                self.hass,
+                (
+                    f"Point the sender for **{name}** at `http://<Home Assistant LAN address>"
+                    f":8123{path}`. Use the LAN address directly, not a proxy or remote "
+                    "URL: the webhook only accepts requests from your local network. The "
+                    "path is also shown in this target's options."
+                ),
+                title="Foreman push target created",
+                notification_id=f"{DOMAIN}_push_{webhook_id[:8]}",
+            )
+            return self.async_create_entry(
+                title=name,
+                data={CONF_NAME: name, CONF_TYPE: TYPE_PUSH, CONF_WEBHOOK_ID: webhook_id},
+            )
+        return self.async_show_form(
+            step_id="push", data_schema=vol.Schema({vol.Required(CONF_NAME): str})
+        )
+
+    async def async_step_ssh(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         """Collect the connection details and fetch the host key."""
         errors: dict[str, str] = {}
         if user_input is not None:
@@ -133,7 +171,7 @@ class ForemanConfigFlow(ConfigFlow, domain=DOMAIN):
                     return await self.async_step_host_key()
 
         return self.async_show_form(
-            step_id="user",
+            step_id="ssh",
             data_schema=self.add_suggested_values_to_schema(USER_SCHEMA, user_input),
             errors=errors,
         )
@@ -186,7 +224,9 @@ class ForemanOptionsFlow(OptionsFlow):
     """Change the poll interval."""
 
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
-        """Show the poll interval form."""
+        """Show the poll interval form, or for a push target the stale-after form."""
+        if self.config_entry.data.get(CONF_TYPE) == TYPE_PUSH:
+            return await self.async_step_push(user_input)
         if user_input is not None:
             return self.async_create_entry(
                 data={CONF_SCAN_INTERVAL: int(user_input[CONF_SCAN_INTERVAL])}
@@ -206,3 +246,31 @@ class ForemanOptionsFlow(OptionsFlow):
             }
         )
         return self.async_show_form(step_id="init", data_schema=schema)
+
+    async def async_step_push(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """How long a push target may stay silent; also shows its webhook path."""
+        if user_input is not None:
+            return self.async_create_entry(
+                data={CONF_STALE_AFTER: int(user_input[CONF_STALE_AFTER])}
+            )
+        current = self.config_entry.options.get(CONF_STALE_AFTER, DEFAULT_STALE_AFTER)
+        schema = vol.Schema(
+            {
+                vol.Required(CONF_STALE_AFTER, default=current): NumberSelector(
+                    NumberSelectorConfig(
+                        min=MIN_STALE_AFTER,
+                        max=MAX_STALE_AFTER,
+                        step=1,
+                        unit_of_measurement="s",
+                        mode=NumberSelectorMode.BOX,
+                    )
+                )
+            }
+        )
+        return self.async_show_form(
+            step_id="push",
+            data_schema=schema,
+            description_placeholders={
+                "path": f"/api/webhook/{self.config_entry.data[CONF_WEBHOOK_ID]}"
+            },
+        )
