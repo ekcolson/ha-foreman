@@ -1,0 +1,160 @@
+"""Tests for the config and options flows."""
+
+from unittest.mock import AsyncMock, patch
+
+import pytest
+from homeassistant.config_entries import SOURCE_USER
+from homeassistant.data_entry_flow import FlowResultType, InvalidData
+
+from custom_components.foreman.const import CONF_SCAN_INTERVAL, DOMAIN
+from custom_components.foreman.model import ParseError
+from custom_components.foreman.ssh import CommandFailed, ConnectFailed
+
+from .conftest import FIXTURE_TEXT, make_key_text, make_public_key_line
+
+HOST_KEY = make_public_key_line()
+FINGERPRINT = "SHA256:abc123"
+
+
+def _user_input(command: str = "herdr agent list", key: str | None = None) -> dict:
+    return {
+        "name": "Work 1",
+        "host": "192.0.2.10",
+        "port": 22,
+        "username": "agent",
+        "private_key": key or make_key_text(),
+        "advanced": {"command": command},
+    }
+
+
+@pytest.fixture
+def flow_ssh():
+    """Patch the flow's SSH calls."""
+    with (
+        patch(
+            "custom_components.foreman.config_flow.fetch_host_key",
+            new=AsyncMock(return_value=(HOST_KEY, FINGERPRINT)),
+        ) as fetch,
+        patch(
+            "custom_components.foreman.config_flow.run_command",
+            new=AsyncMock(return_value=FIXTURE_TEXT),
+        ) as run,
+    ):
+        yield fetch, run
+
+
+async def _start(hass, user_input):
+    result = await hass.config_entries.flow.async_init(DOMAIN, context={"source": SOURCE_USER})
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "user"
+    return await hass.config_entries.flow.async_configure(result["flow_id"], user_input)
+
+
+async def test_happy_path_creates_entry(hass, flow_ssh, mock_run):
+    result = await _start(hass, _user_input())
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "host_key"
+    assert result["description_placeholders"]["fingerprint"] == FINGERPRINT
+    assert result["description_placeholders"]["key_file"] == "ssh_host_ed25519_key.pub"
+
+    result = await hass.config_entries.flow.async_configure(result["flow_id"], {})
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert result["title"] == "Work 1"
+    assert result["data"]["host_key"] == HOST_KEY
+    assert result["data"]["command"] == "herdr agent list"
+    assert result["data"]["host"] == "192.0.2.10"
+    assert "advanced" not in result["data"]
+    await hass.async_block_till_done()
+
+
+async def test_confirm_runs_with_pinned_key(hass, flow_ssh, mock_run):
+    _, run = flow_ssh
+    result = await _start(hass, _user_input())
+    await hass.config_entries.flow.async_configure(result["flow_id"], {})
+    assert run.call_args.kwargs["host_key"] == HOST_KEY
+    await hass.async_block_till_done()
+
+
+async def test_invalid_key(hass, flow_ssh):
+    result = await _start(hass, _user_input(key="not a key"))
+    assert result["type"] is FlowResultType.FORM
+    assert result["errors"] == {"private_key": "invalid_key"}
+    assert not hass.config_entries.async_entries(DOMAIN)
+
+
+async def test_cannot_connect_on_fetch(hass, flow_ssh):
+    fetch, _ = flow_ssh
+    fetch.side_effect = ConnectFailed("x")
+    result = await _start(hass, _user_input())
+    assert result["errors"] == {"base": "cannot_connect"}
+
+
+async def _confirm_error(hass, flow_ssh, exc):
+    _, run = flow_ssh
+    run.side_effect = exc
+    result = await _start(hass, _user_input())
+    return await hass.config_entries.flow.async_configure(result["flow_id"], {})
+
+
+async def test_cannot_connect_on_confirm(hass, flow_ssh):
+    result = await _confirm_error(hass, flow_ssh, ConnectFailed("x"))
+    assert result["errors"] == {"base": "cannot_connect"}
+
+
+async def test_command_failed_on_confirm(hass, flow_ssh):
+    result = await _confirm_error(hass, flow_ssh, CommandFailed(127))
+    assert result["errors"] == {"base": "command_failed"}
+
+
+async def test_bad_output_on_confirm(hass, flow_ssh):
+    _, run = flow_ssh
+    run.return_value = "garbage"
+    result = await _start(hass, _user_input())
+    result = await hass.config_entries.flow.async_configure(result["flow_id"], {})
+    assert result["errors"] == {"base": "bad_output"}
+
+
+async def test_parse_error_on_confirm(hass, flow_ssh):
+    result = await _confirm_error(hass, flow_ssh, ParseError("x"))
+    assert result["errors"] == {"base": "bad_output"}
+
+
+async def _create(hass, command="herdr agent list"):
+    result = await _start(hass, _user_input(command=command))
+    return await hass.config_entries.flow.async_configure(result["flow_id"], {})
+
+
+async def test_duplicate_aborts(hass, flow_ssh, mock_run):
+    await _create(hass)
+    await hass.async_block_till_done()
+    result = await _start(hass, _user_input())
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "already_configured"
+
+
+async def test_same_host_different_command_ok(hass, flow_ssh, mock_run):
+    first = await _create(hass, command="container-a")
+    await hass.async_block_till_done()
+    second = await _create(hass, command="container-b")
+    await hass.async_block_till_done()
+    assert first["type"] is FlowResultType.CREATE_ENTRY
+    assert second["type"] is FlowResultType.CREATE_ENTRY
+    assert len(hass.config_entries.async_entries(DOMAIN)) == 2
+
+
+async def test_options_flow(hass, entry, mock_run):
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    assert result["type"] is FlowResultType.FORM
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {CONF_SCAN_INTERVAL: 60}
+    )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert entry.options == {CONF_SCAN_INTERVAL: 60}
+
+
+async def test_options_out_of_range_rejected(hass, entry, mock_run):
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    with pytest.raises(InvalidData):
+        await hass.config_entries.options.async_configure(
+            result["flow_id"], {CONF_SCAN_INTERVAL: 5}
+        )

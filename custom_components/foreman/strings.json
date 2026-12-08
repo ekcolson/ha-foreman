@@ -1,0 +1,74 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Add an agent target",
+        "description": "Connect over SSH to a machine running herdr, or any command that prints the foreman/1 format. Use a dedicated key that can only run the agent-list command; see the README for the key line to add on the target.",
+        "data": {
+          "name": "Name",
+          "host": "Host",
+          "port": "Port",
+          "username": "Username",
+          "private_key": "Private key"
+        },
+        "data_description": {
+          "name": "Shown in Home Assistant. Use a generic name; it is not sent anywhere.",
+          "private_key": "An unencrypted OpenSSH private key, e.g. from ssh-keygen -t ed25519 -N \"\" -C foreman."
+        },
+        "sections": {
+          "advanced": {
+            "name": "Advanced",
+            "data": {
+              "command": "Command"
+            },
+            "data_description": {
+              "command": "What the target runs. Leave the default for herdr; change it for a wrapper script that prints the same output or the generic foreman/1 format."
+            }
+          }
+        }
+      },
+      "host_key": {
+        "title": "Confirm the host key",
+        "description": "{host} presented this SSH host key:\n\n{fingerprint}\n\nCompare it with the output of ssh-keygen -lf /etc/ssh/{key_file} on the target. Submit only if they match; the key is then pinned and any later change stops the target."
+      }
+    },
+    "error": {
+      "invalid_key": "The private key could not be read. Paste an unencrypted OpenSSH private key.",
+      "cannot_connect": "Could not connect to the target or log in.",
+      "command_failed": "The command ran but exited with an error. Check that herdr is installed and the key's forced command is right.",
+      "bad_output": "The command's output was not a herdr agent list or the foreman/1 format."
+    },
+    "abort": {
+      "already_configured": "This target is already set up."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Foreman options",
+        "data": {
+          "scan_interval": "Poll interval"
+        }
+      }
+    }
+  },
+  "entity": {
+    "sensor": {
+      "agents": { "name": "Agents" },
+      "working": { "name": "Working" },
+      "waiting": { "name": "Waiting" },
+      "idle": { "name": "Idle" },
+      "done": { "name": "Done" }
+    },
+    "binary_sensor": {
+      "needs_attention": { "name": "Needs attention" },
+      "reachable": { "name": "Reachable" }
+    }
+  },
+  "issues": {
+    "host_key_mismatch": {
+      "title": "Host key changed for {name}",
+      "description": "The SSH host key presented by the target \"{name}\" no longer matches the one confirmed at setup, so it is no longer being read. If the target was rebuilt or its key was rotated on purpose, delete this target and add it again to confirm the new key. If not, someone may be intercepting the connection."
+    }
+  }
+}

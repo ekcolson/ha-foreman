@@ -1,0 +1,176 @@
+"""Config and options flows for Foreman."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import voluptuous as vol
+from homeassistant.config_entries import ConfigFlow, ConfigFlowResult, OptionsFlow
+from homeassistant.const import CONF_HOST, CONF_NAME, CONF_PORT, CONF_USERNAME
+from homeassistant.core import callback
+from homeassistant.data_entry_flow import section
+from homeassistant.helpers.selector import (
+    NumberSelector,
+    NumberSelectorConfig,
+    NumberSelectorMode,
+    TextSelector,
+    TextSelectorConfig,
+)
+
+from .const import (
+    CONF_COMMAND,
+    CONF_HOST_KEY,
+    CONF_PRIVATE_KEY,
+    CONF_SCAN_INTERVAL,
+    DEFAULT_COMMAND,
+    DEFAULT_SCAN_INTERVAL,
+    DOMAIN,
+    MAX_SCAN_INTERVAL,
+    MIN_SCAN_INTERVAL,
+)
+from .coordinator import ForemanConfigEntry
+from .model import ParseError, parse_output
+from .ssh import (
+    CommandFailed,
+    ConnectFailed,
+    HostKeyMismatch,
+    InvalidKey,
+    fetch_host_key,
+    host_key_file,
+    load_private_key,
+    run_command,
+)
+
+CONF_ADVANCED = "advanced"
+
+USER_SCHEMA = vol.Schema(
+    {
+        vol.Required(CONF_NAME): str,
+        vol.Required(CONF_HOST): str,
+        vol.Required(CONF_PORT, default=22): vol.All(vol.Coerce(int), vol.Range(1, 65535)),
+        vol.Required(CONF_USERNAME): str,
+        vol.Required(CONF_PRIVATE_KEY): TextSelector(TextSelectorConfig(multiline=True)),
+        vol.Required(CONF_ADVANCED): section(
+            vol.Schema({vol.Required(CONF_COMMAND, default=DEFAULT_COMMAND): str}),
+            {"collapsed": True},
+        ),
+    }
+)
+
+
+class ForemanConfigFlow(ConfigFlow, domain=DOMAIN):
+    """Set up a Foreman target."""
+
+    VERSION = 1
+
+    def __init__(self) -> None:
+        """Initialise the flow."""
+        self._data: dict[str, Any] = {}
+        self._fingerprint = ""
+
+    async def async_step_user(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """Collect the connection details and fetch the host key."""
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            command = user_input[CONF_ADVANCED][CONF_COMMAND].strip() or DEFAULT_COMMAND
+            data = {
+                CONF_NAME: user_input[CONF_NAME].strip(),
+                CONF_HOST: user_input[CONF_HOST].strip(),
+                CONF_PORT: user_input[CONF_PORT],
+                CONF_USERNAME: user_input[CONF_USERNAME].strip(),
+                CONF_PRIVATE_KEY: user_input[CONF_PRIVATE_KEY].strip() + "\n",
+                CONF_COMMAND: command,
+            }
+            await self.async_set_unique_id(
+                f"{data[CONF_HOST]}:{data[CONF_PORT]}:{data[CONF_USERNAME]}:{command}"
+            )
+            self._abort_if_unique_id_configured()
+            try:
+                load_private_key(data[CONF_PRIVATE_KEY])
+            except InvalidKey:
+                errors[CONF_PRIVATE_KEY] = "invalid_key"
+            else:
+                try:
+                    host_key, self._fingerprint = await fetch_host_key(
+                        data[CONF_HOST], data[CONF_PORT]
+                    )
+                except ConnectFailed:
+                    errors["base"] = "cannot_connect"
+                else:
+                    self._data = {**data, CONF_HOST_KEY: host_key}
+                    return await self.async_step_host_key()
+
+        return self.async_show_form(
+            step_id="user",
+            data_schema=self.add_suggested_values_to_schema(USER_SCHEMA, user_input),
+            errors=errors,
+        )
+
+    async def async_step_host_key(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Show the host key fingerprint, then test the command with it pinned."""
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            data = self._data
+            try:
+                stdout = await run_command(
+                    host=data[CONF_HOST],
+                    port=data[CONF_PORT],
+                    username=data[CONF_USERNAME],
+                    private_key=data[CONF_PRIVATE_KEY],
+                    host_key=data[CONF_HOST_KEY],
+                    command=data[CONF_COMMAND],
+                )
+                parse_output(stdout)
+            except ConnectFailed, HostKeyMismatch:
+                errors["base"] = "cannot_connect"
+            except CommandFailed:
+                errors["base"] = "command_failed"
+            except ParseError:
+                errors["base"] = "bad_output"
+            else:
+                return self.async_create_entry(title=data[CONF_NAME], data=data)
+
+        return self.async_show_form(
+            step_id="host_key",
+            data_schema=vol.Schema({}),
+            description_placeholders={
+                "fingerprint": self._fingerprint,
+                "key_file": host_key_file(self._data.get(CONF_HOST_KEY, "")),
+                "host": self._data.get(CONF_HOST, ""),
+            },
+            errors=errors,
+        )
+
+    @staticmethod
+    @callback
+    def async_get_options_flow(config_entry: ForemanConfigEntry) -> OptionsFlow:
+        """Return the options flow."""
+        return ForemanOptionsFlow()
+
+
+class ForemanOptionsFlow(OptionsFlow):
+    """Change the poll interval."""
+
+    async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """Show the poll interval form."""
+        if user_input is not None:
+            return self.async_create_entry(
+                data={CONF_SCAN_INTERVAL: int(user_input[CONF_SCAN_INTERVAL])}
+            )
+        current = self.config_entry.options.get(CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL)
+        schema = vol.Schema(
+            {
+                vol.Required(CONF_SCAN_INTERVAL, default=current): NumberSelector(
+                    NumberSelectorConfig(
+                        min=MIN_SCAN_INTERVAL,
+                        max=MAX_SCAN_INTERVAL,
+                        step=1,
+                        unit_of_measurement="s",
+                        mode=NumberSelectorMode.BOX,
+                    )
+                )
+            }
+        )
+        return self.async_show_form(step_id="init", data_schema=schema)
