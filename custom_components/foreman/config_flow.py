@@ -21,6 +21,7 @@ from .const import (
     CONF_COMMAND,
     CONF_HOST_KEY,
     CONF_PRIVATE_KEY,
+    CONF_PRIVATE_KEY_FILE,
     CONF_SCAN_INTERVAL,
     DEFAULT_COMMAND,
     DEFAULT_SCAN_INTERVAL,
@@ -35,9 +36,11 @@ from .ssh import (
     ConnectFailed,
     HostKeyMismatch,
     InvalidKey,
+    KeyFileUnreadable,
     fetch_host_key,
     host_key_file,
     load_private_key,
+    read_key_file,
     run_command,
 )
 
@@ -49,7 +52,8 @@ USER_SCHEMA = vol.Schema(
         vol.Required(CONF_HOST): str,
         vol.Required(CONF_PORT, default=22): vol.All(vol.Coerce(int), vol.Range(1, 65535)),
         vol.Required(CONF_USERNAME): str,
-        vol.Required(CONF_PRIVATE_KEY): TextSelector(TextSelectorConfig(multiline=True)),
+        vol.Optional(CONF_PRIVATE_KEY): TextSelector(TextSelectorConfig(multiline=True)),
+        vol.Optional(CONF_PRIVATE_KEY_FILE): str,
         vol.Required(CONF_ADVANCED): section(
             vol.Schema({vol.Required(CONF_COMMAND, default=DEFAULT_COMMAND): str}),
             {"collapsed": True},
@@ -66,7 +70,35 @@ class ForemanConfigFlow(ConfigFlow, domain=DOMAIN):
     def __init__(self) -> None:
         """Initialise the flow."""
         self._data: dict[str, Any] = {}
+        self._key_text = ""  # held in memory for the test run; stored only if pasted
         self._fingerprint = ""
+
+    async def _resolve_key(self, user_input: dict[str, Any], errors: dict[str, str]) -> bool:
+        """Work out the key from the pasted text or the file; fill errors on failure."""
+        pasted = (user_input.get(CONF_PRIVATE_KEY) or "").strip()
+        key_file = (user_input.get(CONF_PRIVATE_KEY_FILE) or "").strip()
+        if pasted and key_file:
+            errors["base"] = "key_conflict"
+            return False
+        if not pasted and not key_file:
+            errors["base"] = "key_required"
+            return False
+        field = CONF_PRIVATE_KEY if pasted else CONF_PRIVATE_KEY_FILE
+        if key_file:
+            try:
+                text = await self.hass.async_add_executor_job(read_key_file, key_file)
+            except KeyFileUnreadable:
+                errors[field] = "key_file_unreadable"
+                return False
+        else:
+            text = pasted + "\n"
+        try:
+            load_private_key(text)
+        except InvalidKey:
+            errors[field] = "invalid_key"
+            return False
+        self._key_text = text
+        return True
 
     async def async_step_user(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         """Collect the connection details and fetch the host key."""
@@ -78,18 +110,18 @@ class ForemanConfigFlow(ConfigFlow, domain=DOMAIN):
                 CONF_HOST: user_input[CONF_HOST].strip(),
                 CONF_PORT: user_input[CONF_PORT],
                 CONF_USERNAME: user_input[CONF_USERNAME].strip(),
-                CONF_PRIVATE_KEY: user_input[CONF_PRIVATE_KEY].strip() + "\n",
                 CONF_COMMAND: command,
             }
             await self.async_set_unique_id(
                 f"{data[CONF_HOST]}:{data[CONF_PORT]}:{data[CONF_USERNAME]}:{command}"
             )
             self._abort_if_unique_id_configured()
-            try:
-                load_private_key(data[CONF_PRIVATE_KEY])
-            except InvalidKey:
-                errors[CONF_PRIVATE_KEY] = "invalid_key"
-            else:
+            if await self._resolve_key(user_input, errors):
+                key_file = (user_input.get(CONF_PRIVATE_KEY_FILE) or "").strip()
+                if key_file:
+                    data[CONF_PRIVATE_KEY_FILE] = key_file
+                else:
+                    data[CONF_PRIVATE_KEY] = self._key_text
                 try:
                     host_key, self._fingerprint = await fetch_host_key(
                         data[CONF_HOST], data[CONF_PORT]
@@ -118,7 +150,7 @@ class ForemanConfigFlow(ConfigFlow, domain=DOMAIN):
                     host=data[CONF_HOST],
                     port=data[CONF_PORT],
                     username=data[CONF_USERNAME],
-                    private_key=data[CONF_PRIVATE_KEY],
+                    private_key=self._key_text,
                     host_key=data[CONF_HOST_KEY],
                     command=data[CONF_COMMAND],
                 )

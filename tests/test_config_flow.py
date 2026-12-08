@@ -16,15 +16,24 @@ HOST_KEY = make_public_key_line()
 FINGERPRINT = "SHA256:abc123"
 
 
-def _user_input(command: str = "herdr agent list", key: str | None = None) -> dict:
-    return {
+def _user_input(
+    command: str = "herdr agent list",
+    key: str | None = None,
+    key_file: str | None = None,
+    pasted: bool = True,
+) -> dict:
+    data = {
         "name": "Work 1",
         "host": "192.0.2.10",
         "port": 22,
         "username": "agent",
-        "private_key": key or make_key_text(),
         "advanced": {"command": command},
     }
+    if pasted:
+        data["private_key"] = key or make_key_text()
+    if key_file is not None:
+        data["private_key_file"] = key_file
+    return data
 
 
 @pytest.fixture
@@ -158,3 +167,49 @@ async def test_options_out_of_range_rejected(hass, entry, mock_run):
         await hass.config_entries.options.async_configure(
             result["flow_id"], {CONF_SCAN_INTERVAL: 5}
         )
+
+
+def _write_key(tmp_path, text: str | None = None) -> str:
+    path = tmp_path / "foreman"
+    path.write_text(text if text is not None else make_key_text())
+    return str(path)
+
+
+async def test_key_file_creates_entry_with_path(hass, flow_ssh, mock_run, tmp_path):
+    _, run = flow_ssh
+    key_path = _write_key(tmp_path)
+    result = await _start(hass, _user_input(key_file=key_path, pasted=False))
+    assert result["step_id"] == "host_key"
+    result = await hass.config_entries.flow.async_configure(result["flow_id"], {})
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert result["data"]["private_key_file"] == key_path
+    assert "private_key" not in result["data"]
+    assert run.call_args.kwargs["private_key"] == (tmp_path / "foreman").read_text()
+    await hass.async_block_till_done()
+
+
+async def test_no_key_given(hass, flow_ssh):
+    result = await _start(hass, _user_input(pasted=False))
+    assert result["errors"] == {"base": "key_required"}
+
+
+async def test_both_keys_given(hass, flow_ssh, tmp_path):
+    result = await _start(hass, _user_input(key_file=_write_key(tmp_path)))
+    assert result["errors"] == {"base": "key_conflict"}
+
+
+async def test_key_file_missing(hass, flow_ssh, tmp_path):
+    result = await _start(hass, _user_input(key_file=str(tmp_path / "nope"), pasted=False))
+    assert result["errors"] == {"private_key_file": "key_file_unreadable"}
+
+
+async def test_key_file_relative_path_rejected(hass, flow_ssh, tmp_path):
+    _write_key(tmp_path)
+    result = await _start(hass, _user_input(key_file="foreman", pasted=False))
+    assert result["errors"] == {"private_key_file": "key_file_unreadable"}
+
+
+async def test_key_file_invalid_content(hass, flow_ssh, tmp_path):
+    path = _write_key(tmp_path, "not a key")
+    result = await _start(hass, _user_input(key_file=path, pasted=False))
+    assert result["errors"] == {"private_key_file": "invalid_key"}

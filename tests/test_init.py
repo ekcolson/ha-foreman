@@ -4,12 +4,13 @@ from datetime import timedelta
 
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.helpers import issue_registry as ir
+from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.foreman.const import CONF_SCAN_INTERVAL, DOMAIN
 from custom_components.foreman.model import ParseError
 from custom_components.foreman.ssh import CommandFailed, ConnectFailed, HostKeyMismatch
 
-from .conftest import FIXTURE_TEXT
+from .conftest import FIXTURE_TEXT, make_key_text
 
 
 async def _setup(hass, entry):
@@ -29,6 +30,36 @@ async def test_runs_configured_command(hass, entry, mock_run):
     assert kwargs["command"] == "herdr agent list"
     assert kwargs["host"] == "127.0.0.1"
     assert kwargs["host_key"] == entry.data["host_key"]
+
+
+async def test_key_file_read_each_poll(hass, entry_data, mock_run, tmp_path):
+    key_path = tmp_path / "foreman"
+    key_path.write_text(make_key_text())
+    data = {k: v for k, v in entry_data.items() if k != "private_key"}
+    data["private_key_file"] = str(key_path)
+    entry = MockConfigEntry(domain=DOMAIN, title="Work 1", data=data, unique_id="file-target")
+    entry.add_to_hass(hass)
+    await _setup(hass, entry)
+    assert entry.state is ConfigEntryState.LOADED
+    assert mock_run.call_args.kwargs["private_key"] == key_path.read_text()
+
+    rotated = make_key_text()
+    key_path.write_text(rotated)
+    await entry.runtime_data.async_refresh()
+    assert mock_run.call_args.kwargs["private_key"] == rotated
+
+
+async def test_key_file_missing_marks_update_failed(hass, entry_data, mock_run, tmp_path):
+    key_path = tmp_path / "foreman"
+    key_path.write_text(make_key_text())
+    data = {k: v for k, v in entry_data.items() if k != "private_key"}
+    data["private_key_file"] = str(key_path)
+    entry = MockConfigEntry(domain=DOMAIN, title="Work 1", data=data, unique_id="file-target")
+    entry.add_to_hass(hass)
+    await _setup(hass, entry)
+    key_path.unlink()
+    await entry.runtime_data.async_refresh()
+    assert entry.runtime_data.last_update_success is False
 
 
 async def test_connect_failed_marks_update_failed(hass, entry, mock_run):
