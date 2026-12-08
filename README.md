@@ -85,6 +85,36 @@ Requires Home Assistant 2026.10 or newer.
 The poll interval (default 30 s, 10–300 s) is under the target's
 **Configure** button.
 
+## Push targets
+
+Some machines can't be polled: a laptop that sleeps, moves between networks
+or sits behind NAT. For those, add the integration and choose **It pushes to
+a webhook**. Give the target a generic name; Home Assistant creates a
+local-only webhook for it and shows its path in a notification (and later
+under the target's **Configure** button).
+
+On the machine, install the sender from `examples/foreman-push/`:
+
+```sh
+install -m 755 examples/foreman-push/foreman-push ~/.local/bin/
+install -m 644 examples/foreman-push/foreman-push.{service,timer} ~/.config/systemd/user/
+mkdir -p ~/.config/foreman-push
+( umask 077; echo "http://<Home Assistant LAN address>:8123/api/webhook/<id>" > ~/.config/foreman-push/url )
+systemctl --user daemon-reload && systemctl --user enable --now foreman-push.timer
+```
+
+Every 30 s it posts `herdr agent list` to the webhook. Use Home Assistant's
+LAN address directly: the webhook only accepts requests from the local
+network, so a reverse proxy or remote URL is refused. Treat the URL as a
+secret; anyone on your LAN who knows it can post counts. Home Assistant
+answers 200 even for an unknown webhook id, so check that the target's
+**Reachable** sensor turns on after setup.
+
+Foreman keeps only the counts, never the posted text. If no push arrives for
+the **Unreachable after** time (default 180 s, 60–900 s) the target goes
+unreachable, the same as a failed SSH poll. It also starts that way after a
+Home Assistant restart, until the first push.
+
 ## The generic format
 
 The command doesn't have to be herdr. Any command that prints this JSON

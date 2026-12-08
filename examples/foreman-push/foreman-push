@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# foreman-push: send this machine's herdr agent list to a Foreman push target.
+#
+# Run it every 30 s from a systemd user timer (foreman-push.timer). The webhook URL
+# lives in ~/.config/foreman-push/url (mode 600), e.g.
+#   http://<Home Assistant LAN address>:8123/api/webhook/<id>
+# Use HA's LAN address directly: the webhook only accepts local requests, so a
+# proxy or remote URL is refused. Any failure is silent; Foreman marks the target
+# unreachable once the pushes stop.
+set -u
+
+url_file="${FOREMAN_PUSH_URL_FILE:-$HOME/.config/foreman-push/url}"
+[ -r "$url_file" ] || exit 0
+url="$(head -n 1 "$url_file" | tr -d '[:space:]')"
+[ -n "$url" ] || exit 0
+
+out="$(timeout 10 herdr agent list 2>/dev/null)" || exit 0
+[ -n "$out" ] || exit 0
+
+printf '%s' "$out" | curl -fsS --max-time 5 -X POST \
+  -H 'Content-Type: application/json' --data-binary @- "$url" >/dev/null 2>&1
+exit 0
