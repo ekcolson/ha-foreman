@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import logging
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_HOST, CONF_PORT, CONF_USERNAME
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
+from homeassistant.util import dt as dt_util
 
 from .const import (
     CONF_COMMAND,
@@ -17,9 +18,12 @@ from .const import (
     CONF_PRIVATE_KEY,
     CONF_PRIVATE_KEY_FILE,
     CONF_SCAN_INTERVAL,
+    CONF_STALE_AFTER,
     DEFAULT_COMMAND,
     DEFAULT_SCAN_INTERVAL,
+    DEFAULT_STALE_AFTER,
     DOMAIN,
+    STATES,
 )
 from .model import AgentSummary, ParseError, parse_output
 from .ssh import (
@@ -34,7 +38,46 @@ from .ssh import (
 
 _LOGGER = logging.getLogger(__name__)
 
-type ForemanConfigEntry = ConfigEntry[ForemanCoordinator]
+type ForemanConfigEntry = ConfigEntry[ForemanCoordinator | ForemanPushCoordinator]
+
+
+def empty_summary() -> AgentSummary:
+    """Return a summary with no agents."""
+    return AgentSummary(counts=dict.fromkeys(STATES, 0), by_tool={})
+
+
+class ForemanPushCoordinator(DataUpdateCoordinator[AgentSummary]):
+    """Hold the counts a target pushes; go stale when the pushes stop."""
+
+    config_entry: ForemanConfigEntry
+
+    def __init__(self, hass: HomeAssistant, entry: ForemanConfigEntry) -> None:
+        """Set up the coordinator for one push entry. It starts stale."""
+        super().__init__(hass, _LOGGER, config_entry=entry, name=f"{DOMAIN} {entry.title}")
+        self.data = empty_summary()
+        self.last_update_success = False
+        self.last_push: datetime | None = None
+
+    @property
+    def stale_after(self) -> int:
+        """Seconds without a push before the target counts as unreachable."""
+        return int(self.config_entry.options.get(CONF_STALE_AFTER, DEFAULT_STALE_AFTER))
+
+    def push(self, summary: AgentSummary) -> None:
+        """Take a freshly pushed summary."""
+        self.last_push = dt_util.utcnow()
+        self.async_set_updated_data(summary)
+
+    def check_stale(self, now: datetime) -> None:
+        """Mark the target unreachable once pushes have stopped for stale_after seconds."""
+        if not self.last_update_success:
+            return
+        if self.last_push is None or now - self.last_push > timedelta(seconds=self.stale_after):
+            self.async_set_update_error(UpdateFailed(f"no push for {self.stale_after} s"))
+
+    async def _async_update_data(self) -> AgentSummary:
+        # Never polled: data only changes when the target pushes.
+        return self.data
 
 
 def host_key_issue_id(entry_id: str) -> str:
