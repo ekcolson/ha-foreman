@@ -47,6 +47,19 @@ wrapper, and the wrapper only runs `herdr agent list` in containers on its
 allowlist, comparing the requested name exactly and never passing input to a
 shell. Keep the script root-owned and not writable by its user.
 
+**Someone on the LAN learns a push target's webhook URL.** The webhook only
+accepts requests from the local network. With the URL they can post false
+counts or session states, and add sessions up to the cap of 50 per target
+(more are refused). They cannot read anything back. Treat the URL as a secret.
+
+**The Claude Code plugin.** Its hook sees every event's full input
+(prompts, tool input and output, paths) on the machine. It sends only the
+state, the tool name, a 16-character hash of the session id and a sequence
+number; nothing else leaves the machine. It keeps one small state file per
+session (state, sequence, Claude's process id) under
+`~/.local/state/foreman-hook`, mode 700, and runs one watcher process per
+open session that exits with it.
+
 ## Out of scope
 
 - Hardening the targets themselves, herdr, or Home Assistant.

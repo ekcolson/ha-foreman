@@ -15,6 +15,9 @@ from typing import Any
 from .const import STATES
 
 GENERIC_FORMAT = "foreman/1"
+SESSION_FORMAT = "foreman-session/1"
+SESSION_ENDED = "ended"
+MAX_SESSION_ID = 64
 
 # Bounds on what a target can make us store or do.
 MAX_TOOLS = 20
@@ -91,10 +94,49 @@ def _agent_list(value: Any) -> list[dict[str, Any]]:
     return value
 
 
+@dataclass(frozen=True)
+class SessionEvent:
+    """One session's current state, pushed when it changes (foreman-session/1)."""
+
+    session: str
+    tool: str
+    state: str  # one of STATES, or SESSION_ENDED
+    seq: int
+
+
+def _session_event(data: dict[str, Any]) -> SessionEvent:
+    session = _text(data.get("session"))
+    if session is None or len(session) > MAX_SESSION_ID:
+        raise ParseError("bad session id")
+    seq = data.get("seq")
+    if not isinstance(seq, int) or isinstance(seq, bool):
+        raise ParseError("bad seq")
+    state = _text(data.get("state"))
+    if state != SESSION_ENDED and state not in STATES:
+        state = "unknown"
+    tool = (_text(data.get("tool")) or "unknown")[:MAX_TOOL_NAME]
+    return SessionEvent(session=session, tool=tool, state=state, seq=seq)
+
+
+def parse_push(body: str) -> AgentSummary | SessionEvent:
+    """Parse a push body: a whole agent list, or one session's state."""
+    data = _decode(body)
+    if data.get("format") == SESSION_FORMAT:
+        return _session_event(data)
+    return _from_data(data)
+
+
 def parse_output(stdout: str) -> AgentSummary:
     """Parse herdr `agent list` output or the generic foreman/1 format."""
-    data = _decode(stdout)
+    return _from_data(_decode(stdout))
 
+
+def summarise_states(pairs: list[tuple[str, str]]) -> AgentSummary:
+    """Build a summary from (tool, state) pairs."""
+    return _summarise(pairs)
+
+
+def _from_data(data: dict[str, Any]) -> AgentSummary:
     if "format" in data:
         if data["format"] != GENERIC_FORMAT:
             raise ParseError("unsupported format version")

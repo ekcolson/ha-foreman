@@ -1,0 +1,20 @@
+{
+  "name": "foreman",
+  "description": "Report each Claude Code session's state (working, waiting, idle, done) to a Foreman push target in Home Assistant. Sends only the state, never prompts or tool output.",
+  "version": "0.1.0",
+  "author": {
+    "name": "Erik Olson"
+  },
+  "homepage": "https://github.com/ekcolson/ha-foreman",
+  "license": "Apache-2.0",
+  "keywords": ["home-assistant", "status", "hooks"],
+  "userConfig": {
+    "webhook_url": {
+      "type": "string",
+      "title": "Foreman webhook URL",
+      "description": "http://<Home Assistant LAN address>:8123/api/webhook/<id> from the push target. Leave empty to read ~/.config/foreman-push/url instead.",
+      "required": false,
+      "sensitive": true
+    }
+  }
+}

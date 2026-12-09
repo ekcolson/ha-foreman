@@ -12,7 +12,7 @@ from homeassistant.helpers.event import async_track_time_interval
 
 from .const import CONF_WEBHOOK_ID, DOMAIN, STALE_CHECK_INTERVAL
 from .coordinator import ForemanConfigEntry, ForemanPushCoordinator
-from .model import ParseError, parse_output
+from .model import ParseError, SessionEvent, parse_push
 from .ssh import MAX_OUTPUT
 
 _LOGGER = logging.getLogger(__name__)
@@ -37,11 +37,16 @@ async def async_setup_push(
             if len(raw) > MAX_OUTPUT:
                 return web.Response(status=400)
         try:
-            summary = parse_output(raw.decode("utf-8"))
+            parsed = parse_push(raw.decode("utf-8"))
         except UnicodeDecodeError, ParseError:
             _LOGGER.debug("Rejected a push for %s", entry.title)
             return web.Response(status=400)
-        coordinator.push(summary)
+        if isinstance(parsed, SessionEvent):
+            if not coordinator.push_event(parsed):
+                _LOGGER.debug("Refused a new session for %s: too many sessions", entry.title)
+                return web.Response(status=400)
+        else:
+            coordinator.push(parsed)
         return web.Response(status=200)
 
     webhook.async_register(

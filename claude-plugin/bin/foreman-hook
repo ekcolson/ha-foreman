@@ -1,0 +1,262 @@
+#!/usr/bin/env python3
+"""foreman-hook: report this Claude Code session's state to a Foreman push target.
+
+Claude Code runs this from the plugin's hooks with the event JSON on stdin. It reduces
+the event to one of working / waiting / idle / done / ended and POSTs only that, the tool
+name and a hash of the session id, in the foreman-session/1 format. Prompts, tool input
+and output, paths and replies never leave the machine.
+
+It posts only when the session's state changes, and keeps a small watcher running per
+session: every minute the watcher re-sends the state (a heartbeat, so Foreman knows the
+session is still there) and, if Claude's process has died without a SessionEnd, it sends
+"ended". Every failure is silent: Foreman drops sessions it stops hearing from.
+
+The webhook URL comes from the plugin option `webhook_url`, or else the first line of
+~/.config/foreman-push/url.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import fcntl
+import hashlib
+import json
+import os
+import subprocess
+import sys
+import time
+import urllib.request
+from pathlib import Path
+
+FORMAT = "foreman-session/1"
+TOOL = "claude"
+POST_TIMEOUT = 3
+MAX_ANCESTORS = 8
+
+WORKING_EVENTS = {"UserPromptSubmit", "PreToolUse", "PostToolUse", "PostToolUseFailure"}
+WAITING_NOTIFICATIONS = {"permission_prompt", "elicitation_dialog"}
+
+
+def state_dir() -> Path:
+    if override := os.environ.get("FOREMAN_HOOK_STATE_DIR"):
+        return Path(override)
+    base = os.environ.get("XDG_STATE_HOME") or str(Path.home() / ".local" / "state")
+    return Path(base) / "foreman-hook"
+
+
+def heartbeat() -> float:
+    try:
+        return float(os.environ.get("FOREMAN_HOOK_HEARTBEAT", "60"))
+    except ValueError:
+        return 60.0
+
+
+def state_for(event: dict) -> str | None:
+    """Map a hook event to a session state; None means no change."""
+    name = event.get("hook_event_name")
+    if name in WORKING_EVENTS:
+        return "working"
+    if name == "PermissionRequest":
+        return "waiting"
+    if name == "Notification":
+        kind = event.get("notification_type")
+        if kind in WAITING_NOTIFICATIONS:
+            return "waiting"
+        if kind == "idle_prompt":
+            return "idle"
+        return None
+    if name in ("Stop", "StopFailure"):
+        return "done"
+    if name == "SessionStart":
+        # A compaction can happen mid-turn: keep whatever state the session had.
+        return None if event.get("source") == "compact" else "idle"
+    if name == "SessionEnd":
+        return "ended"
+    return None
+
+
+def webhook_url() -> str | None:
+    url = os.environ.get("CLAUDE_PLUGIN_OPTION_WEBHOOK_URL", "").strip()
+    if url:
+        return url
+    path = Path(
+        os.environ.get("FOREMAN_PUSH_URL_FILE") or Path.home() / ".config" / "foreman-push" / "url"
+    )
+    try:
+        lines = path.read_text().splitlines()
+    except OSError:
+        return None
+    return lines[0].strip() if lines and lines[0].strip() else None
+
+
+def post(url: str | None, session: str, state: str, seq: int) -> None:
+    if not url:
+        return
+    body = json.dumps(
+        {"format": FORMAT, "session": session, "tool": TOOL, "state": state, "seq": seq}
+    ).encode()
+    request = urllib.request.Request(
+        url, data=body, method="POST", headers={"Content-Type": "application/json"}
+    )
+    with contextlib.suppress(Exception):
+        urllib.request.urlopen(request, timeout=POST_TIMEOUT).close()
+
+
+def find_claude_pid() -> int | None:
+    """Walk up from this process to the Claude Code process that ran the hook."""
+    if override := os.environ.get("FOREMAN_HOOK_CLAUDE_PID"):
+        return int(override) or None  # for tests; 0 means "none"
+    pid = os.getppid()
+    for _ in range(MAX_ANCESTORS):
+        if pid <= 1:
+            return None
+        try:
+            out = subprocess.run(
+                ["ps", "-o", "ppid=,comm=", "-p", str(pid)],
+                capture_output=True,
+                text=True,
+                timeout=2,
+                check=True,
+            ).stdout.split(None, 1)
+        except (OSError, subprocess.SubprocessError):
+            return None
+        if len(out) != 2:
+            return None
+        if os.path.basename(out[1].strip()) == "claude":
+            return pid
+        pid = int(out[0])
+    return None
+
+
+def alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def read_record(path: Path) -> dict | None:
+    try:
+        record = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return None
+    return record if isinstance(record, dict) else None
+
+
+def write_record(path: Path, record: dict) -> None:
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(record))
+    os.replace(tmp, path)
+
+
+@contextlib.contextmanager
+def locked(path: Path, blocking: bool = True):
+    """Hold an exclusive lock on path; yield False if non-blocking and already held."""
+    with open(path, "a") as handle:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | (0 if blocking else fcntl.LOCK_NB))
+        except BlockingIOError:
+            yield False
+            return
+        yield True
+
+
+def ensure_watcher(directory: Path, session: str) -> None:
+    with locked(directory / f"{session}.watch", blocking=False) as free:
+        if not free:
+            return  # a watcher holds the lock
+    subprocess.Popen(
+        [sys.executable, os.path.abspath(__file__), "--watch", session],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+        close_fds=True,
+    )
+
+
+def handle_event(event: dict) -> None:
+    if event.get("agent_id"):
+        return  # a subagent's event; the main session's own events tell its state
+    raw_id = event.get("session_id")
+    if not isinstance(raw_id, str) or not raw_id:
+        return
+    state = state_for(event)
+    session = hashlib.sha256(raw_id.encode()).hexdigest()[:16]
+    directory = state_dir()
+    directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+    path = directory / f"{session}.json"
+    seq = time.time_ns()
+    url = webhook_url()
+
+    with locked(directory / f"{session}.lock"):
+        record = read_record(path)
+        if state == "ended":
+            with contextlib.suppress(OSError):
+                path.unlink()
+            with contextlib.suppress(OSError):
+                (directory / f"{session}.lock").unlink()
+            post(url, session, "ended", seq)
+            return
+        if record is None:
+            pid = find_claude_pid()
+            record = {"state": state or "idle", "seq": seq, "pid": pid}
+            write_record(path, record)
+            changed = True
+        elif state is not None and state != record.get("state") and seq > record.get("seq", 0):
+            record.update(state=state, seq=seq)
+            write_record(path, record)
+            changed = True
+        else:
+            changed = False
+    if changed:
+        post(url, session, record["state"], record["seq"])
+    if record.get("pid"):
+        ensure_watcher(directory, session)
+
+
+def watch(session: str) -> None:
+    """Heartbeat one session until it ends or Claude's process dies."""
+    directory = state_dir()
+    path = directory / f"{session}.json"
+    with locked(directory / f"{session}.watch", blocking=False) as mine:
+        if not mine:
+            return  # another watcher already has this session
+        try:
+            while True:
+                time.sleep(heartbeat())
+                record = read_record(path)
+                if record is None:
+                    return  # SessionEnd removed it
+                url = webhook_url()
+                pid = record.get("pid")
+                if isinstance(pid, int) and not alive(pid):
+                    with contextlib.suppress(OSError):
+                        path.unlink()
+                    post(url, session, "ended", time.time_ns())
+                    return
+                post(url, session, record.get("state", "idle"), record.get("seq", 0))
+        finally:
+            with contextlib.suppress(OSError):
+                (directory / f"{session}.watch").unlink()
+
+
+def main() -> int:
+    if len(sys.argv) == 3 and sys.argv[1] == "--watch":
+        watch(sys.argv[2])
+        return 0
+    try:
+        event = json.load(sys.stdin)
+    except ValueError:
+        return 0
+    if isinstance(event, dict):
+        with contextlib.suppress(Exception):
+            handle_event(event)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
