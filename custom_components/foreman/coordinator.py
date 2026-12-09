@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 
 from homeassistant.config_entries import ConfigEntry
@@ -25,7 +26,14 @@ from .const import (
     DOMAIN,
     STATES,
 )
-from .model import AgentSummary, ParseError, parse_output
+from .model import (
+    SESSION_ENDED,
+    AgentSummary,
+    ParseError,
+    SessionEvent,
+    parse_output,
+    summarise_states,
+)
 from .ssh import (
     CommandFailed,
     ConnectFailed,
@@ -46,8 +54,25 @@ def empty_summary() -> AgentSummary:
     return AgentSummary(counts=dict.fromkeys(STATES, 0), by_tool={})
 
 
+# Bound on the sessions one push target can make us track.
+MAX_SESSIONS = 50
+
+
+@dataclass
+class _Session:
+    tool: str
+    state: str
+    seq: int
+    seen: datetime
+
+
 class ForemanPushCoordinator(DataUpdateCoordinator[AgentSummary]):
-    """Hold the counts a target pushes; go stale when the pushes stop."""
+    """Hold the counts a target pushes; go stale when the pushes stop.
+
+    A target pushes either whole agent lists (snapshots) or one session's state at a
+    time (session events). Session events are kept in a table, in memory only: after a
+    restart the target's heartbeats rebuild it.
+    """
 
     config_entry: ForemanConfigEntry
 
@@ -57,6 +82,7 @@ class ForemanPushCoordinator(DataUpdateCoordinator[AgentSummary]):
         self.data = empty_summary()
         self.last_update_success = False
         self.last_push: datetime | None = None
+        self._sessions: dict[str, _Session] = {}
 
     @property
     def stale_after(self) -> int:
@@ -65,13 +91,44 @@ class ForemanPushCoordinator(DataUpdateCoordinator[AgentSummary]):
 
     @callback
     def push(self, summary: AgentSummary) -> None:
-        """Take a freshly pushed summary."""
+        """Take a freshly pushed summary. It replaces any session table."""
+        self._sessions.clear()
         self.last_push = dt_util.utcnow()
         self.async_set_updated_data(summary)
 
     @callback
+    def push_event(self, event: SessionEvent) -> bool:
+        """Take one session's state. Return False if refused (too many sessions)."""
+        now = dt_util.utcnow()
+        session = self._sessions.get(event.session)
+        if event.state == SESSION_ENDED:
+            if session is not None and event.seq >= session.seq:
+                del self._sessions[event.session]
+        elif session is None:
+            if len(self._sessions) >= MAX_SESSIONS:
+                return False
+            self._sessions[event.session] = _Session(event.tool, event.state, event.seq, now)
+        else:
+            session.seen = now
+            if event.seq >= session.seq:
+                session.tool, session.state, session.seq = event.tool, event.state, event.seq
+        self.last_push = now
+        self.async_set_updated_data(self._session_summary())
+        return True
+
+    def _session_summary(self) -> AgentSummary:
+        return summarise_states([(s.tool, s.state) for s in self._sessions.values()])
+
+    @callback
     def check_stale(self, now: datetime) -> None:
-        """Mark the target unreachable once pushes have stopped for stale_after seconds."""
+        """Drop quiet sessions; mark the target unreachable once pushes have stopped."""
+        cutoff = now - timedelta(seconds=self.stale_after)
+        quiet = [key for key, s in self._sessions.items() if s.seen < cutoff]
+        for key in quiet:
+            del self._sessions[key]
+        if quiet and self.last_update_success:
+            self.data = self._session_summary()
+            self.async_update_listeners()
         if not self.last_update_success:
             return
         if self.last_push is None or now - self.last_push > timedelta(seconds=self.stale_after):

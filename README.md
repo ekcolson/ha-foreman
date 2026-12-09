@@ -132,6 +132,56 @@ else with a small script:
 
 `foreman/1` is a stable contract: changes will come as a new format version.
 
+### One session at a time: `foreman-session/1`
+
+A push target also accepts one agent session's state per POST, so a sender
+can report the moment something changes instead of sending a whole list:
+
+```json
+{"format": "foreman-session/1", "session": "a1b2c3", "tool": "claude", "state": "working", "seq": 1765300000000000000}
+```
+
+- `session` is any id up to 64 characters (send a hash, not a real id).
+- `state` is `working`, `waiting`, `idle`, `done`, or `ended` to remove the
+  session; anything else counts as `unknown`.
+- `seq` is an integer that grows with each change; an older `seq` than the
+  one Foreman last saw for the session never changes its state.
+
+Foreman keeps a table of sessions in memory (at most 50 per target). A
+session it hasn't heard from for the **Unreachable after** time is dropped,
+so a sender should repeat each session's state as a heartbeat (the Claude
+Code plugin does this every minute). A whole-list push clears the table: use
+one style per target.
+
+## Claude Code plugin
+
+`claude-plugin/` is a Claude Code plugin that reports every Claude Code
+session on the machine to a push target as it changes: working while it
+runs prompts and tools, waiting on a permission prompt, done when it
+finishes a turn, idle after a minute of quiet. It sends only the state, the
+tool name and a hash of the session id. Prompts, tool input and output,
+paths and replies never leave the machine.
+
+It needs `python3` and a push target (see above). Install it from this
+repository's plugin marketplace:
+
+```text
+/plugin marketplace add ekcolson/ha-foreman
+/plugin install foreman@ha-foreman
+```
+
+Give it the webhook URL when it asks (stored in your OS credential store),
+or leave that empty and put the URL in `~/.config/foreman-push/url`. If you
+used the herdr timer for this target before, turn it off
+(`systemctl --user disable --now foreman-push.timer`): the two would
+overwrite each other.
+
+For each open session a small watcher process repeats the state every
+minute and reports the session ended if Claude Code exits without saying so
+(a crash, a killed terminal). It exits with the session. When the machine
+sleeps or WSL stops, the heartbeats stop and the target goes unreachable
+after the **Unreachable after** time.
+
 ## herdr inside Docker containers
 
 If herdr runs in containers on one Docker host, you can use one key on the

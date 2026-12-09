@@ -1,0 +1,15 @@
+{
+  "name": "ha-foreman",
+  "description": "Claude Code plugins for Foreman, the Home Assistant agent-status integration",
+  "owner": {
+    "name": "Erik Olson"
+  },
+  "plugins": [
+    {
+      "name": "foreman",
+      "description": "Report each Claude Code session's state to a Foreman push target in Home Assistant",
+      "source": "./claude-plugin",
+      "category": "productivity"
+    }
+  ]
+}
