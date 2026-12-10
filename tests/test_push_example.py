@@ -17,6 +17,10 @@ def bin_dir(tmp_path):
     (tmp_path / "herdr").write_text(f"#!/bin/sh\nprintf '%s' '{HERDR_OUT}'\n")
     (tmp_path / "curl").write_text(
         f'#!/bin/sh\nprintf "%s\\n" "$*" >> "{tmp_path}/curl.args"\n'
+        # Keep a copy of any -K/--config file (process substitution vanishes after).
+        'prev=""\nfor a in "$@"; do\n'
+        f'  case "$prev" in -K|--config) cat "$a" > "{tmp_path}/curl.config";; esac\n'
+        '  prev="$a"\ndone\n'
         f'cat > "{tmp_path}/curl.stdin"\nexit "${{CURL_EXIT:-0}}"\n'
     )
     for name in ("herdr", "curl"):
@@ -52,9 +56,26 @@ def test_posts_herdr_output(bin_dir):
     assert proc.returncode == 0
     calls = _curl_calls(bin_dir)
     assert len(calls) == 1
-    assert URL in calls[0]
     assert "--data-binary @-" in calls[0]
+    assert f'url = "{URL}"' in (bin_dir / "curl.config").read_text()
     assert (bin_dir / "curl.stdin").read_text() == HERDR_OUT
+
+
+def test_url_not_in_process_args(bin_dir):
+    """Anyone on the machine can read argv (ps); the webhook URL is a secret."""
+    _run(bin_dir)
+    calls = _curl_calls(bin_dir)
+    assert len(calls) == 1
+    assert URL not in calls[0]
+    assert "-K" in calls[0].split() or "--config" in calls[0].split()
+
+
+@pytest.mark.parametrize("bad", ['http://ha.invalid/a"b', "http://ha.invalid/a\\b"])
+def test_url_with_quote_or_backslash_posts_nothing(bin_dir, bad):
+    (bin_dir / "url").write_text(bad + "\n")
+    proc = _run(bin_dir)
+    assert proc.returncode == 0
+    assert _curl_calls(bin_dir) == []
 
 
 def test_herdr_failure_posts_nothing(bin_dir):

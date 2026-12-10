@@ -13,10 +13,14 @@ url_file="${FOREMAN_PUSH_URL_FILE:-$HOME/.config/foreman-push/url}"
 [ -r "$url_file" ] || exit 0
 url="$(head -n 1 "$url_file" | tr -d '[:space:]')"
 [ -n "$url" ] || exit 0
+# The URL goes to curl in a config file, not on its command line (ps shows argv).
+# A quote or backslash would break the config syntax; real webhook URLs have neither.
+case "$url" in *'"'* | *'\'*) exit 0 ;; esac
 
 out="$(timeout 10 herdr agent list 2>/dev/null)" || exit 0
 [ -n "$out" ] || exit 0
 
 printf '%s' "$out" | curl -fsS --max-time 5 -X POST \
-  -H 'Content-Type: application/json' --data-binary @- "$url" >/dev/null 2>&1
+  -H 'Content-Type: application/json' --data-binary @- \
+  -K <(printf 'url = "%s"\n' "$url") >/dev/null 2>&1
 exit 0
