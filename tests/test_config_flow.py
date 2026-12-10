@@ -1,11 +1,13 @@
 """Tests for the config and options flows."""
 
+from datetime import timedelta
 from unittest.mock import AsyncMock, patch
 
 import pytest
 from homeassistant.config_entries import SOURCE_USER
 from homeassistant.const import CONF_NAME
 from homeassistant.data_entry_flow import FlowResultType, InvalidData
+from pytest_homeassistant_custom_component.common import async_fire_time_changed
 
 from custom_components.foreman.const import (
     CONF_SCAN_INTERVAL,
@@ -29,9 +31,10 @@ def _user_input(
     key: str | None = None,
     key_file: str | None = None,
     pasted: bool = True,
+    name: str = "Work 1",
 ) -> dict:
     data = {
-        "name": "Work 1",
+        "name": name,
         "host": "192.0.2.10",
         "port": 22,
         "username": "agent",
@@ -132,18 +135,29 @@ async def test_push_options_out_of_range_rejected(hass):
         await hass.config_entries.options.async_configure(result["flow_id"], {CONF_STALE_AFTER: 30})
 
 
-async def test_options_reload_keeps_webhook(hass, hass_client_no_auth, caplog):
+async def test_options_reload_keeps_webhook(hass, hass_client_no_auth, caplog, freezer):
     entry = (await _push_flow(hass))["result"]
     await hass.async_block_till_done()
+    old_coordinator = entry.runtime_data
     result = await hass.config_entries.options.async_init(entry.entry_id)
     await hass.config_entries.options.async_configure(result["flow_id"], {CONF_STALE_AFTER: 600})
     await hass.async_block_till_done()
+    assert entry.runtime_data is not old_coordinator
     client = await hass_client_no_auth()
     resp = await client.post(f"/api/webhook/{entry.data[CONF_WEBHOOK_ID]}", data=FIXTURE_TEXT)
     assert resp.status == 200
     await hass.async_block_till_done()
     assert hass.states.get("binary_sensor.laptop_reachable").state == "on"
     assert "already" not in caplog.text.lower()
+    # The new stale time is in force: still reachable at 300 s, gone at 601 s.
+    freezer.tick(timedelta(seconds=300))
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+    assert hass.states.get("binary_sensor.laptop_reachable").state == "on"
+    freezer.tick(timedelta(seconds=301))
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+    assert hass.states.get("binary_sensor.laptop_reachable").state == "off"
 
 
 async def test_happy_path_creates_entry(hass, flow_ssh, mock_run):
@@ -300,3 +314,19 @@ async def test_key_file_invalid_content(hass, flow_ssh, tmp_path):
     path = _write_key(tmp_path, "not a key")
     result = await _start(hass, _user_input(key_file=path, pasted=False))
     assert result["errors"] == {"private_key_file": "invalid_key"}
+
+
+async def test_push_blank_name_refused(hass):
+    result = await _push_flow(hass, name="   ")
+    assert result["type"] is FlowResultType.FORM
+    assert result["errors"] == {CONF_NAME: "name_required"}
+    assert hass.config_entries.async_entries(DOMAIN) == []
+
+
+async def test_ssh_blank_name_refused(hass, flow_ssh):
+    fetch, run = flow_ssh
+    result = await _start(hass, _user_input(name="  "))
+    assert result["type"] is FlowResultType.FORM
+    assert result["errors"][CONF_NAME] == "name_required"
+    fetch.assert_not_called()
+    run.assert_not_called()

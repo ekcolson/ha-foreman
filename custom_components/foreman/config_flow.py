@@ -114,7 +114,10 @@ class ForemanConfigFlow(ConfigFlow, domain=DOMAIN):
 
     async def async_step_push(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         """Create a push target: it gets a local-only webhook to POST its status to."""
-        if user_input is not None:
+        errors: dict[str, str] = {}
+        if user_input is not None and not user_input[CONF_NAME].strip():
+            errors[CONF_NAME] = "name_required"
+        elif user_input is not None:
             name = user_input[CONF_NAME].strip()
             webhook_id = webhook.async_generate_id()
             await self.async_set_unique_id(webhook_id)
@@ -135,7 +138,7 @@ class ForemanConfigFlow(ConfigFlow, domain=DOMAIN):
                 data={CONF_NAME: name, CONF_TYPE: TYPE_PUSH, CONF_WEBHOOK_ID: webhook_id},
             )
         return self.async_show_form(
-            step_id="push", data_schema=vol.Schema({vol.Required(CONF_NAME): str})
+            step_id="push", data_schema=vol.Schema({vol.Required(CONF_NAME): str}), errors=errors
         )
 
     async def async_step_ssh(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
@@ -154,7 +157,9 @@ class ForemanConfigFlow(ConfigFlow, domain=DOMAIN):
                 f"{data[CONF_HOST]}:{data[CONF_PORT]}:{data[CONF_USERNAME]}:{command}"
             )
             self._abort_if_unique_id_configured()
-            if await self._resolve_key(user_input, errors):
+            if not data[CONF_NAME]:
+                errors[CONF_NAME] = "name_required"
+            elif await self._resolve_key(user_input, errors):
                 key_file = (user_input.get(CONF_PRIVATE_KEY_FILE) or "").strip()
                 if key_file:
                     data[CONF_PRIVATE_KEY_FILE] = key_file

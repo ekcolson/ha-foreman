@@ -174,16 +174,51 @@ async def test_unload_unregisters_webhook(hass, push, hass_client_no_auth):
     assert coordinator.last_push is None
 
 
-async def test_two_push_targets_independent(hass, hass_client_no_auth):
+async def test_two_push_targets_independent(hass, hass_client_no_auth, freezer):
     a = push_entry(hass, "Laptop", "hook-a")
     b = push_entry(hass, "Spare", "hook-b")
     await _setup(hass, a)  # loading the integration sets up every Foreman entry
     assert b.state is ConfigEntryState.LOADED
     client = await hass_client_no_auth()
     assert await _post(client, FIXTURE_TEXT, "hook-a") == 200
+    assert await _post(client, EMPTY_HERDR, "hook-b") == 200
     await hass.async_block_till_done()
     assert _state(hass, "sensor.laptop_working") == "1"
-    assert _state(hass, "sensor.spare_working") == STATE_UNAVAILABLE
+    assert _state(hass, "sensor.spare_working") == "0"
+    # Only Spare keeps pushing: Laptop goes stale on its own.
+    freezer.tick(timedelta(seconds=120))
+    assert await _post(client, EMPTY_HERDR, "hook-b") == 200
+    freezer.tick(timedelta(seconds=61))
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+    assert _state(hass, "sensor.laptop_working") == STATE_UNAVAILABLE
+    assert _state(hass, "binary_sensor.spare_reachable") == STATE_ON
+    assert _state(hass, "sensor.spare_working") == "0"
+    # Unloading Laptop leaves Spare's webhook working.
+    assert await hass.config_entries.async_unload(a.entry_id)
+    await hass.async_block_till_done()
+    before = b.runtime_data.last_push
+    freezer.tick(timedelta(seconds=1))
+    assert await _post(client, FIXTURE_TEXT, "hook-b") == 200
+    await hass.async_block_till_done()
+    assert b.runtime_data.last_push > before
+    assert _state(hass, "sensor.spare_working") == "1"
+
+
+async def test_get_to_webhook_refused(hass, push, hass_client_no_auth):
+    await _setup(hass, push)
+    client = await hass_client_no_auth()
+    assert await _post(client, FIXTURE_TEXT) == 200
+    await hass.async_block_till_done()
+    coordinator = push.runtime_data
+    before = coordinator.last_push
+    for method in (client.get, client.put):
+        resp = await method("/api/webhook/test-hook", data=EMPTY_HERDR)
+        assert resp.status != 500
+    await hass.async_block_till_done()
+    assert coordinator.last_push == before
+    assert _state(hass, "sensor.laptop_working") == "1"
+    assert _state(hass, "binary_sensor.laptop_reachable") == STATE_ON
 
 
 async def test_body_split_across_writes_accepted(hass, push, hass_client_no_auth):
@@ -230,3 +265,44 @@ async def test_going_stale_is_not_logged_as_error(hass, push, caplog):
     coordinator.check_stale(coordinator.last_push + timedelta(seconds=181))
     assert coordinator.last_update_success is False
     assert not [r for r in caplog.records if r.levelname in ("ERROR", "WARNING")]
+
+
+def _errors(caplog) -> list:
+    # aiohttp's access log trips over the frozen clock; that's the test harness, not us.
+    return [r for r in caplog.records if r.levelname == "ERROR" and r.name != "aiohttp.access"]
+
+
+async def _update_entity(hass, entity_id: str) -> None:
+    from homeassistant.setup import async_setup_component
+
+    assert await async_setup_component(hass, "homeassistant", {})
+    await hass.services.async_call(
+        "homeassistant", "update_entity", {"entity_id": entity_id}, blocking=True
+    )
+    await hass.async_block_till_done()
+
+
+async def test_manual_refresh_keeps_stale_target_unavailable(
+    hass, push, hass_client_no_auth, freezer, caplog
+):
+    await _setup(hass, push)
+    client = await hass_client_no_auth()
+    assert await _post(client, FIXTURE_TEXT) == 200
+    await hass.async_block_till_done()
+    freezer.tick(timedelta(seconds=181))
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+    await _update_entity(hass, "sensor.laptop_working")
+    assert _state(hass, "binary_sensor.laptop_reachable") == STATE_OFF
+    assert _state(hass, "sensor.laptop_working") == STATE_UNAVAILABLE
+    assert not _errors(caplog)
+
+
+async def test_manual_refresh_of_fresh_target_keeps_counts(hass, push, hass_client_no_auth):
+    await _setup(hass, push)
+    client = await hass_client_no_auth()
+    assert await _post(client, FIXTURE_TEXT) == 200
+    await hass.async_block_till_done()
+    await _update_entity(hass, "sensor.laptop_working")
+    assert _state(hass, "binary_sensor.laptop_reachable") == STATE_ON
+    assert _state(hass, "sensor.laptop_working") == "1"

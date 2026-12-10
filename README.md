@@ -96,9 +96,9 @@ under the target's **Configure** button).
 On the machine, install the sender from `examples/foreman-push/`:
 
 ```sh
+mkdir -p ~/.local/bin ~/.config/systemd/user ~/.config/foreman-push
 install -m 755 examples/foreman-push/foreman-push ~/.local/bin/
 install -m 644 examples/foreman-push/foreman-push.{service,timer} ~/.config/systemd/user/
-mkdir -p ~/.config/foreman-push
 ( umask 077; echo "http://<Home Assistant LAN address>:8123/api/webhook/<id>" > ~/.config/foreman-push/url )
 systemctl --user daemon-reload && systemctl --user enable --now foreman-push.timer
 ```

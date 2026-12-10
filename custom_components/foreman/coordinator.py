@@ -140,7 +140,12 @@ class ForemanPushCoordinator(DataUpdateCoordinator[AgentSummary]):
             self.async_update_listeners()
 
     async def _async_update_data(self) -> AgentSummary:
-        # Never polled: data only changes when the target pushes.
+        # Never polled: data only changes when the target pushes. A manual refresh
+        # (homeassistant.update_entity) must not make quiet, stale counts look fresh.
+        now = dt_util.utcnow()
+        self.check_stale(now)
+        if self.last_push is None or now - self.last_push > timedelta(seconds=self.stale_after):
+            raise UpdateFailed(f"no push for {self.stale_after} s")
         return self.data
 
 
