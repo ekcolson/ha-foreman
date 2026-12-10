@@ -53,6 +53,7 @@
       }
     },
     "error": {
+      "name_required": "Give the target a name.",
       "invalid_key": "The private key could not be read. Use an unencrypted OpenSSH private key.",
       "key_required": "Paste a private key or give the path to a key file.",
       "key_conflict": "Use either a pasted key or a key file, not both.",

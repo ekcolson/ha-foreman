@@ -29,9 +29,10 @@ def _user_input(
     key: str | None = None,
     key_file: str | None = None,
     pasted: bool = True,
+    name: str = "Work 1",
 ) -> dict:
     data = {
-        "name": "Work 1",
+        "name": name,
         "host": "192.0.2.10",
         "port": 22,
         "username": "agent",
@@ -300,3 +301,19 @@ async def test_key_file_invalid_content(hass, flow_ssh, tmp_path):
     path = _write_key(tmp_path, "not a key")
     result = await _start(hass, _user_input(key_file=path, pasted=False))
     assert result["errors"] == {"private_key_file": "invalid_key"}
+
+
+async def test_push_blank_name_refused(hass):
+    result = await _push_flow(hass, name="   ")
+    assert result["type"] is FlowResultType.FORM
+    assert result["errors"] == {CONF_NAME: "name_required"}
+    assert hass.config_entries.async_entries(DOMAIN) == []
+
+
+async def test_ssh_blank_name_refused(hass, flow_ssh):
+    fetch, run = flow_ssh
+    result = await _start(hass, _user_input(name="  "))
+    assert result["type"] is FlowResultType.FORM
+    assert result["errors"][CONF_NAME] == "name_required"
+    fetch.assert_not_called()
+    run.assert_not_called()
