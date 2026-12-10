@@ -32,7 +32,8 @@ Claude Code runs.
    restart Home Assistant.
 2. **Add a push target.** Settings → Devices & services → Add integration →
    Foreman → **It pushes to a webhook**. Give it a name for the machine, such
-   as "Desktop". A notification shows the webhook path; the full URL is
+   as "Desktop". A notification shows the webhook path (it's also under the
+   target's **Configure** button); the full URL is
    `http://<Home Assistant LAN address>:8123/api/webhook/<id>`.
 3. **Install the plugin** in Claude Code:
 
@@ -43,8 +44,9 @@ Claude Code runs.
 
    Paste the webhook URL when it asks. It's kept in your OS credential store.
 4. **Check it.** Start a Claude Code session and give it something to do.
-   `binary_sensor.<name>_reachable` turns on and `sensor.<name>_working`
-   counts it.
+   `binary_sensor.<target>_reachable` turns on and `sensor.<target>_working`
+   counts it. `<target>` is the name you gave, in lower case with spaces as
+   underscores: "Desktop" becomes `desktop`.
 
 Things to know:
 
@@ -53,11 +55,12 @@ Things to know:
   away from home simply stops reporting.
 - **No open sessions means unreachable.** The plugin reports each session
   every minute while it's open. With no Claude Code sessions open, nothing
-  arrives, and after the target's **Unreachable after** time (default 180 s)
-  it shows as unreachable. That's by design: "nobody is working" and "can't
-  see this machine" look different.
-- **Platforms:** tested on Linux (including WSL) and macOS. Native Windows is
-  untested.
+  arrives, and after the target's **Unreachable after** time it shows as
+  unreachable. That's by design: "nobody is working" and "can't see this
+  machine" look different. The time is under the target's **Configure**
+  button (default 180 s, 60–900 s).
+- **Platforms:** tested on Linux (including WSL). macOS should work but is
+  untested so far; native Windows is untested.
 - **What gets sent:** the state, the tool name and a hash of the session id.
   Prompts, tool input and output, paths and replies never leave the machine.
 
@@ -130,7 +133,8 @@ The poll interval (default 30 s, 10–300 s) is under the target's
 
 A laptop that sleeps or sits behind NAT can push its herdr list instead. Add
 a push target (Quick start, step 2), then install the sender from
-`examples/foreman-push/`:
+`examples/foreman-push/`. These steps are for Linux with systemd; on macOS,
+run `foreman-push` every 30 s from launchd or cron instead.
 
 ```sh
 mkdir -p ~/.local/bin ~/.config/systemd/user ~/.config/foreman-push
