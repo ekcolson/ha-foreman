@@ -138,3 +138,62 @@ async def test_options_change_sets_interval(hass, entry, mock_run):
     hass.config_entries.async_update_entry(entry, options={CONF_SCAN_INTERVAL: 60})
     await hass.async_block_till_done()
     assert entry.runtime_data.update_interval == timedelta(seconds=60)
+
+
+async def test_entry_from_040_loads_unchanged(hass, mock_run, tmp_path):
+    """Entries saved by 0.4.0 load as they are: same keys, same entity ids, no migration.
+
+    Keys are spelled out (not taken from const.py) so renaming one fails here.
+    """
+    from homeassistant.helpers import entity_registry as er
+
+    from .conftest import make_public_key_line
+
+    key_file = tmp_path / "foreman"
+    key_file.write_text(make_key_text())
+    ssh = MockConfigEntry(
+        domain=DOMAIN,
+        title="Work 1",
+        version=1,
+        unique_id="127.0.0.1:22:agent:work-1",
+        data={
+            "name": "Work 1",
+            "host": "127.0.0.1",
+            "port": 22,
+            "username": "agent",
+            "private_key_file": str(key_file),
+            "host_key": make_public_key_line(),
+            "command": "work-1",
+        },
+        options={"scan_interval": 30},
+    )
+    push = MockConfigEntry(
+        domain=DOMAIN,
+        title="Desktop",
+        version=1,
+        unique_id="hook-040",
+        data={"name": "Desktop", "type": "push", "webhook_id": "hook-040"},
+        options={"stale_after": 180},
+    )
+    ssh.add_to_hass(hass)
+    push.add_to_hass(hass)
+    await _setup(hass, ssh)
+    assert ssh.state is ConfigEntryState.LOADED
+    assert push.state is ConfigEntryState.LOADED
+    assert ssh.version == 1 and push.version == 1
+    registry = er.async_get(hass)
+    for entry, slug in ((ssh, "work_1"), (push, "desktop")):
+        for platform, key in (
+            ("sensor", "agents"),
+            ("sensor", "working"),
+            ("sensor", "waiting"),
+            ("sensor", "idle"),
+            ("sensor", "done"),
+            ("binary_sensor", "needs_attention"),
+            ("binary_sensor", "reachable"),
+        ):
+            entity_id = f"{platform}.{slug}_{key}"
+            reg = registry.async_get(entity_id)
+            assert reg is not None, entity_id
+            assert reg.unique_id == f"{entry.entry_id}_{key}", entity_id
+    assert hass.states.get("sensor.work_1_working").state == "1"
