@@ -230,3 +230,44 @@ async def test_going_stale_is_not_logged_as_error(hass, push, caplog):
     coordinator.check_stale(coordinator.last_push + timedelta(seconds=181))
     assert coordinator.last_update_success is False
     assert not [r for r in caplog.records if r.levelname in ("ERROR", "WARNING")]
+
+
+def _errors(caplog) -> list:
+    # aiohttp's access log trips over the frozen clock; that's the test harness, not us.
+    return [r for r in caplog.records if r.levelname == "ERROR" and r.name != "aiohttp.access"]
+
+
+async def _update_entity(hass, entity_id: str) -> None:
+    from homeassistant.setup import async_setup_component
+
+    assert await async_setup_component(hass, "homeassistant", {})
+    await hass.services.async_call(
+        "homeassistant", "update_entity", {"entity_id": entity_id}, blocking=True
+    )
+    await hass.async_block_till_done()
+
+
+async def test_manual_refresh_keeps_stale_target_unavailable(
+    hass, push, hass_client_no_auth, freezer, caplog
+):
+    await _setup(hass, push)
+    client = await hass_client_no_auth()
+    assert await _post(client, FIXTURE_TEXT) == 200
+    await hass.async_block_till_done()
+    freezer.tick(timedelta(seconds=181))
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+    await _update_entity(hass, "sensor.laptop_working")
+    assert _state(hass, "binary_sensor.laptop_reachable") == STATE_OFF
+    assert _state(hass, "sensor.laptop_working") == STATE_UNAVAILABLE
+    assert not _errors(caplog)
+
+
+async def test_manual_refresh_of_fresh_target_keeps_counts(hass, push, hass_client_no_auth):
+    await _setup(hass, push)
+    client = await hass_client_no_auth()
+    assert await _post(client, FIXTURE_TEXT) == 200
+    await hass.async_block_till_done()
+    await _update_entity(hass, "sensor.laptop_working")
+    assert _state(hass, "binary_sensor.laptop_reachable") == STATE_ON
+    assert _state(hass, "sensor.laptop_working") == "1"
